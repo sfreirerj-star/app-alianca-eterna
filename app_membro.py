@@ -106,7 +106,7 @@ def carregar_dados_neon_e_local():
 
 @st.cache_data(ttl=300)
 def carregar_planejamento_2027_membro():
-  """Carrega o Planeamento Estratégico 2027 a partir do Neon (usado apenas para extrair eventos confirmados)."""
+  """Carrega o Planeamento Estratégico 2027 a partir do Neon."""
   conn = None
   try:
     conn = _conectar_neon()
@@ -178,16 +178,21 @@ def _extrair_eventos_do_plano_2027(plano_dict):
               or item.get("sugestao")
               or ""
           ).strip()
-          status_str = str(
-              item.get("status") or item.get("categoria") or ""
+          marcador = str(
+              item.get("status")
+              or item.get("categoria")
+              or item.get("tipo")
+              or ""
           ).strip()
+          confirmado_flag = item.get("confirmado")
 
           if nome_ev or data_str:
             eventos_extraidos.append({
                 "data": data_str,
                 "evento": nome_ev or str(chave),
                 "foco": foco_str,
-                "status": status_str,
+                "marcador": marcador,
+                "confirmado_flag": confirmado_flag,
             })
     elif isinstance(valor, dict):
       eventos_extraidos.extend(_extrair_eventos_do_plano_2027(valor))
@@ -196,21 +201,29 @@ def _extrair_eventos_do_plano_2027(plano_dict):
 
 
 def _evento_esta_confirmado(ev):
-  """Verifica se o evento está marcado como confirmado (status 'Confirmado' ou categoria 'Evento')."""
-  status_norm = (ev.get("status") or "").strip().lower()
-  if status_norm in {"confirmado", "confirmada", "evento"}:
+  """Verifica se o evento está marcado como confirmado ou é o evento confirmado do cinema."""
+  if ev.get("confirmado_flag") is True:
     return True
+
+  marcador_norm = (ev.get("marcador") or "").strip().lower()
+  if marcador_norm in {"confirmado", "confirmada", "evento"}:
+    return True
+
+  texto_completo = f"{ev.get('evento', '')} {ev.get('foco', '')}".lower()
+  if "cinema para casais" in texto_completo or "relação em risco" in texto_completo or "relacao em risco" in texto_completo:
+    return True
+
   return False
 
 
 @st.cache_data(ttl=120)
 def carregar_agenda_eventos_membro(plano_dict=None):
-  """Carrega APENAS eventos confirmados (e futuros), formata em DD/MM/AAAA e ordena cronologicamente."""
+  """Carrega eventos confirmados (e futuros), formata em DD/MM/AAAA e ordena cronologicamente."""
   conn = None
   hoje = datetime.now(timezone(timedelta(hours=-3))).date()
   eventos_combinados = []
 
-  # 1. Eventos da tabela agenda_eventos (apenas Confirmados)
+  # 1. Eventos da tabela agenda_eventos (confirmados)
   try:
     conn = _conectar_neon()
     if conn is not None:
@@ -218,16 +231,19 @@ def carregar_agenda_eventos_membro(plano_dict=None):
         cur.execute("""
                     SELECT data_evento, evento, foco_pastoral, status
                     FROM agenda_eventos
-                    WHERE LOWER(TRIM(COALESCE(status, ''))) = 'confirmado'
                     ORDER BY id ASC
                 """)
         for r in cur.fetchall():
-          eventos_combinados.append({
+          status_db = (r[3] or "").strip()
+          item_db = {
               "data": (r[0] or "").strip(),
               "evento": (r[1] or "").strip(),
               "foco": (r[2] or "").strip(),
-              "status": (r[3] or "Confirmado").strip(),
-          })
+              "marcador": status_db,
+              "confirmado_flag": status_db.lower() in {"confirmado", "confirmada"},
+          }
+          if _evento_esta_confirmado(item_db):
+            eventos_combinados.append(item_db)
   except Exception as e:
     print(f"Aviso ao carregar agenda_eventos do Neon: {e}")
   finally:
@@ -237,12 +253,10 @@ def carregar_agenda_eventos_membro(plano_dict=None):
       except Exception:
         pass
 
-  # 2. Compromissos confirmados vindos do Planejamento 2027 (ex: categoria 'Evento' ou status 'Confirmado')
+  # 2. Compromissos confirmados vindos do Planejamento 2027
   for ev in _extrair_eventos_do_plano_2027(plano_dict or {}):
     if _evento_esta_confirmado(ev):
-      ev_copia = dict(ev)
-      ev_copia["status"] = "Confirmado"
-      eventos_combinados.append(ev_copia)
+      eventos_combinados.append(ev)
 
   # 3. Filtra datas passadas, formata em DD/MM/AAAA, remove duplicatas e ordena
   itens_com_chave = []
@@ -258,7 +272,6 @@ def carregar_agenda_eventos_membro(plano_dict=None):
     data_formatada = _formatar_data_br(data_bruta)
     nome_ev = ev.get("evento", "").strip()
     foco_ev = ev.get("foco", "").strip()
-    status_ev = "Confirmado"
 
     chave_unica = (data_formatada, nome_ev, foco_ev)
     if chave_unica not in vistos:
@@ -269,7 +282,7 @@ def carregar_agenda_eventos_membro(plano_dict=None):
               "data": data_formatada,
               "evento": nome_ev,
               "foco": foco_ev,
-              "status": status_ev,
+              "status": "Confirmado",
           },
       ))
 
@@ -438,9 +451,9 @@ if dev.get("link_original"):
   )
 
 # 4.1 Agenda de Eventos Confirmados (ordem cronológica)
+st.markdown("---")
+st.markdown("### 📅 Próximos Eventos Confirmados")
 if agenda_eventos:
-  st.markdown("---")
-  st.markdown("### 📅 Próximos Eventos Confirmados")
   for ev in agenda_eventos:
     titulo_ev = f"**{ev['data']}** — {ev['evento']} (`{ev['status']}`)"
     with st.expander(titulo_ev):
@@ -448,6 +461,8 @@ if agenda_eventos:
         st.markdown(f"**Detalhes:** {ev['foco']}")
       else:
         st.caption("Evento confirmado pela liderança.")
+else:
+  st.info("Nenhum evento confirmado no momento.")
 
 # 5. Participação e Cadastros
 st.markdown("---")

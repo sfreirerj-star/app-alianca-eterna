@@ -215,6 +215,43 @@ def atualizar_evento_neon(evento_id, data_evento, evento, foco_pastoral, status)
         pass
 
 
+def atualizar_agenda_em_massa_neon(df_editado):
+  """Salva alterações feitas diretamente na tabela/grade do cronograma no Neon."""
+  conn = None
+  try:
+    conn = _conectar_neon()
+    with conn.cursor() as cur:
+      for _, row in df_editado.iterrows():
+        ev_id = int(row["id"])
+        data_ev = str(row["Data"] or "").strip()
+        nome_ev = str(row["Evento"] or "").strip()
+        foco_ev = str(row["Foco Pastoral"] or "").strip()
+        status_ev = str(row["Status"] or "Planejado").strip()
+        if data_ev and nome_ev:
+          cur.execute(
+              """
+                            UPDATE agenda_eventos
+                            SET data_evento = %s,
+                                evento = %s,
+                                foco_pastoral = %s,
+                                status = %s
+                            WHERE id = %s
+                        """,
+              (data_ev, nome_ev, foco_ev, status_ev, ev_id),
+          )
+    conn.commit()
+    return True
+  except Exception as e:
+    st.error(f"❌ Erro ao salvar alterações da grade no Neon: {e}")
+    return False
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
+
+
 def remover_evento_neon(evento_id):
   conn = None
   try:
@@ -553,32 +590,53 @@ def modulo_agenda():
     st.subheader("📋 Cronograma de Eventos Cadastrados")
 
     if not df_agenda.empty:
-      cols_exibir = [
-          c
-          for c in ["Data", "Evento", "Foco Pastoral", "Status"]
-          if c in df_agenda.columns
-      ]
-      st.dataframe(
-          df_agenda[cols_exibir], use_container_width=True, hide_index=True
+      # 1. Edição rápida direta na grade (com SelectboxColumn no Status)
+      st.caption(
+          "Altere diretamente na tabela abaixo (especialmente a coluna"
+          " **Status**) e clique em **Salvar Alterações da Tabela**."
+      )
+      df_editado = st.data_editor(
+          df_agenda[["id", "Data", "Evento", "Foco Pastoral", "Status"]],
+          use_container_width=True,
+          hide_index=True,
+          disabled=["id"],
+          column_config={
+              "id": st.column_config.NumberColumn("ID", disabled=True),
+              "Data": st.column_config.TextColumn("Data (DD/MM/AAAA)"),
+              "Evento": st.column_config.TextColumn("Evento"),
+              "Foco Pastoral": st.column_config.TextColumn("Foco Pastoral"),
+              "Status": st.column_config.SelectboxColumn(
+                  "Status",
+                  options=STATUS_OPCOES,
+                  required=True,
+              ),
+          },
+          key="editor_cronograma_agenda",
       )
 
+      if st.button("💾 Salvar Alterações da Tabela", key="btn_salvar_tabela_agenda"):
+        if atualizar_agenda_em_massa_neon(df_editado):
+          st.success("✅ Cronograma atualizado com sucesso no Neon!")
+          st.rerun()
+
+      # 2. Formulário individual visível e direto (sem depender de abas/estados ocultos)
       st.markdown("---")
-      st.subheader("✏️ Editar Evento / Alterar Status")
+      st.subheader("✏️ Editar Evento Selecionado / Alterar Status")
 
       mapa_eventos = {}
       opcoes_edicao = []
       for _, row in df_agenda.iterrows():
         ev_id = int(row["id"])
         rotulo = (
-            f"{ev_id}: {row['Data']} — {row['Evento']} ({row['Status']})"
+            f"#{ev_id} | {row['Data']} — {row['Evento']} [{row['Status']}]"
         )
         opcoes_edicao.append(rotulo)
         mapa_eventos[rotulo] = row
 
       evento_selecionado_edicao = st.selectbox(
-          "Selecione um evento para editar ou confirmar:",
+          "Escolha o evento que deseja editar:",
           opcoes_edicao,
-          key="select_editar_evento",
+          key="select_editar_evento_direto",
       )
 
       row_atual = mapa_eventos[evento_selecionado_edicao]
@@ -589,7 +647,7 @@ def modulo_agenda():
         opcoes_status_form.append(status_atual)
       indice_status = opcoes_status_form.index(status_atual)
 
-      with st.form(f"form_editar_evento_{ev_id_atual}"):
+      with st.form(f"form_editar_evento_direto_{ev_id_atual}"):
         e_col1, e_col2 = st.columns(2)
         nova_data = e_col1.text_input(
             "Data do Evento (DD/MM/AAAA)",

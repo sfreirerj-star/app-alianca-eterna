@@ -598,6 +598,61 @@ def _renderizar_grade_mensal_html(ano, mes, itens_por_data, feriados_ano=None, d
   )
 
 
+def _avaliar_conflito_planejamento_2027(plano_2027, data_alvo, titulo_novo="", janela_dias=14):
+  """Avalia acúmulo de compromissos/eventos no mesmo mês/ano e proximidade de datas em compromissos_calendario."""
+  alertas = []
+  if data_alvo is None:
+    return alertas
+
+  compromissos = plano_2027.get("compromissos_calendario", []) if isinstance(plano_2027, dict) else []
+  mesmos_mes_ano = []
+  proximos_dias = []
+  titulo_norm = " ".join((titulo_novo or "").strip().lower().split())
+
+  for item in compromissos:
+    dt_raw = str(item.get("data", "")).strip()
+    if not dt_raw:
+      continue
+    try:
+      dt_ev = datetime.strptime(dt_raw[:10], "%Y-%m-%d").date()
+    except ValueError:
+      continue
+
+    data_br = dt_ev.strftime("%d/%m/%Y")
+    nome_limpo = str(item.get("titulo", "")).strip()
+    sigla_limpa = str(item.get("sigla", "EVT")).strip()
+    tipo_limpo = str(item.get("tipo", "Evento")).strip()
+
+    if dt_ev == data_alvo and titulo_norm and titulo_norm == " ".join(nome_limpo.lower().split()):
+      alertas.append(
+          f"Já existe o item '{nome_limpo}' [{sigla_limpa}] na mesma data ({data_br})."
+      )
+
+    if dt_ev.year == data_alvo.year and dt_ev.month == data_alvo.month:
+      mesmos_mes_ano.append(f"{data_br} — {nome_limpo} [{sigla_limpa}/{tipo_limpo}]")
+
+    diff_dias = abs((dt_ev - data_alvo).days)
+    if 0 < diff_dias < janela_dias:
+      proximos_dias.append(
+          f"{data_br} — {nome_limpo} [{sigla_limpa}] (distância de {diff_dias} dia(s))"
+      )
+
+  if len(mesmos_mes_ano) >= 1:
+    rotulo_mes = data_alvo.strftime("%m/%Y")
+    lista_fmt = "; ".join(mesmos_mes_ano)
+    alertas.append(
+        f"Acúmulo no mês {rotulo_mes}: já existem {len(mesmos_mes_ano)} item(ns) nesse mês ({lista_fmt})."
+    )
+
+  if proximos_dias:
+    lista_prox = "; ".join(proximos_dias)
+    alertas.append(
+        f"Datas próximas (menos de {janela_dias} dias): {lista_prox}."
+    )
+
+  return alertas
+
+
 def renderizar_calendario_planejamento_2027(plano_2027):
   """Exibe o calendário mensal ou anual iniciando no mês vigente, com feriados marcados e compromissos/eventos."""
   st.subheader("📅 Calendário de Compromissos da Liderança, Eventos e Feriados")
@@ -767,20 +822,45 @@ def renderizar_calendario_planejamento_2027(plano_2027):
         st.dataframe(pd.DataFrame(linhas_resumo), use_container_width=True, hide_index=True)
 
   st.markdown("#### ➕ Planejar / Adicionar Compromisso da Liderança ou Evento")
+  st.caption(
+      "Verifique o acúmulo de compromissos/eventos no mês escolhido e datas"
+      " próximas (janela de 14 dias) antes de salvar."
+  )
+  c_prev1, c_prev2 = st.columns([1.2, 2.8])
+  with c_prev1:
+    data_padrao_prev = (
+        datetime(hoje_br.year, 12, 12)
+        if (hoje_br.year, hoje_br.month) in ((2026, 11), (2026, 12))
+        else datetime(2027, 6, 12)
+    )
+    data_prev_ev = st.date_input(
+        "Data do Compromisso / Evento",
+        value=data_padrao_prev,
+        min_value=datetime(hoje_br.year, hoje_br.month, 1),
+        max_value=datetime(2027, 12, 31),
+        key="data_comp_2027_prev",
+    )
+  with c_prev2:
+    titulo_prev_ev = st.text_input(
+        "Título do Compromisso da Liderança ou Evento",
+        placeholder="Ex.: Encontro de Casais em Dezembro / Reunião de Liderança",
+        key="titulo_comp_2027_prev",
+    )
+
+  alertas_data = _avaliar_conflito_planejamento_2027(
+      plano_2027, data_prev_ev, titulo_prev_ev, janela_dias=14
+  )
+  if alertas_data:
+    for msg_alerta in alertas_data:
+      st.warning(f"⚠️ {msg_alerta}")
+  else:
+    st.success(
+        "✅ Nenhum acúmulo no mês ou proximidade crítica (14 dias) detectada"
+        " para a data selecionada."
+    )
+
   with st.form("form_novo_compromisso_2027", clear_on_submit=True):
-    c1, c2, c3 = st.columns([1.2, 1.2, 1.6])
-    with c1:
-      data_padrao_form = (
-          datetime(hoje_br.year, 12, 12)
-          if (hoje_br.year, hoje_br.month) == (2026, 11)
-          else datetime(2027, 6, 12)
-      )
-      data_novo_ev = st.date_input(
-          "Data do Compromisso / Evento",
-          value=data_padrao_form,
-          min_value=datetime(hoje_br.year, hoje_br.month, 1),
-          max_value=datetime(2027, 12, 31),
-      )
+    c2, c3 = st.columns([1.2, 1.8])
     with c2:
       tipo_novo_ev = st.selectbox(
           "Categoria", ["Liderança", "Evento"], key="tipo_novo_comp_2027"
@@ -791,23 +871,33 @@ def renderizar_calendario_planejamento_2027(plano_2027):
           "Sigla no Calendário (até 4 letras)", value=sigla_padrao, max_chars=4
       )
 
-    titulo_novo_ev = st.text_input(
-        "Título do Compromisso da Liderança ou Evento",
-        placeholder="Ex.: Encontro de Casais em Dezembro / Reunião de Liderança",
-    )
     obs_novo_ev = st.text_input(
         "Observação / Detalhes",
         placeholder="Local, horário, pauta ou observação pastoral",
     )
+    confirmar_acumulo = False
+    if alertas_data:
+      confirmar_acumulo = st.checkbox(
+          "Confirmo que desejo adicionar mesmo com acúmulo no mês ou data próxima.",
+          value=False,
+      )
     enviou_ev = st.form_submit_button("Adicionar ao Calendário e Salvar no Neon")
 
     if enviou_ev:
-      if titulo_novo_ev.strip():
+      titulo_final = (titulo_prev_ev or "").strip()
+      if not titulo_final:
+        st.warning("⚠️ Informe o título do compromisso ou evento.")
+      elif alertas_data and not confirmar_acumulo:
+        st.warning(
+            "⚠️ Há acúmulo no mês ou data próxima: marque a caixa de"
+            " confirmação acima para adicionar mesmo assim."
+        )
+      else:
         cor_ev = "#2563eb" if tipo_novo_ev == "Liderança" else "#22c55e"
         novo_item = {
-            "data": data_novo_ev.strftime("%Y-%m-%d"),
+            "data": data_prev_ev.strftime("%Y-%m-%d"),
             "sigla": (sigla_novo_ev.strip().upper() or sigla_padrao)[:4],
-            "titulo": titulo_novo_ev.strip(),
+            "titulo": titulo_final,
             "tipo": tipo_novo_ev,
             "cor": cor_ev,
             "observacao": obs_novo_ev.strip(),
@@ -819,8 +909,6 @@ def renderizar_calendario_planejamento_2027(plano_2027):
         if salvar_planejamento_2027(plano_2027):
           st.success("✅ Compromisso/evento adicionado e salvo no Neon!")
           st.rerun()
-      else:
-        st.warning("⚠️ Informe o título do compromisso ou evento.")
 
 
 def _buscar_json_github(caminho_arquivo):

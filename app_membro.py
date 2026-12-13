@@ -127,11 +127,58 @@ def carregar_planejamento_2027_membro():
   return {}
 
 
+def _extrair_eventos_do_plano_2027(plano_dict):
+  """Extrai eventos/compromissos cadastrados dentro do dicionário do Planejamento 2027."""
+  eventos_extraidos = []
+  if not isinstance(plano_dict, dict):
+    return eventos_extraidos
+
+  # Percorre chaves e listas dentro de plano_dict procurando itens com data e evento/título/descrição
+  for chave, valor in plano_dict.items():
+    if isinstance(valor, list):
+      for item in valor:
+        if isinstance(item, dict):
+          data_str = str(
+              item.get("data") or item.get("data_evento") or ""
+          ).strip()
+          nome_ev = str(
+              item.get("evento")
+              or item.get("compromisso")
+              or item.get("titulo")
+              or item.get("descricao")
+              or ""
+          ).strip()
+          foco_str = str(
+              item.get("foco")
+              or item.get("foco_pastoral")
+              or item.get("detalhes")
+              or item.get("local")
+              or item.get("sugestao")
+              or ""
+          ).strip()
+          status_str = str(item.get("status") or item.get("categoria") or "Planejado").strip()
+
+          if nome_ev or data_str:
+            eventos_extraidos.append({
+                "data": data_str,
+                "evento": nome_ev or str(chave),
+                "foco": foco_str,
+                "status": status_str,
+            })
+    elif isinstance(valor, dict):
+      eventos_extraidos.extend(_extrair_eventos_do_plano_2027(valor))
+
+  return eventos_extraidos
+
+
 @st.cache_data(ttl=120)
-def carregar_agenda_eventos_membro():
-  """Carrega os eventos futuros ou da data atual de agenda_eventos no Neon."""
+def carregar_agenda_eventos_membro(plano_dict=None):
+  """Carrega eventos de agenda_eventos e do planejamento_2027 no Neon, ocultando datas passadas."""
   conn = None
   hoje = datetime.now(timezone(timedelta(hours=-3))).date()
+  eventos_combinados = []
+
+  # 1. Eventos da tabela agenda_eventos
   try:
     conn = _conectar_neon()
     if conn is not None:
@@ -141,28 +188,13 @@ def carregar_agenda_eventos_membro():
                     FROM agenda_eventos
                     ORDER BY id ASC
                 """)
-        rows = cur.fetchall()
-        eventos_filtrados = []
-        for r in rows:
-          data_str = (r[0] or "").strip()
-          incluir = True
-          if data_str:
-            try:
-              data_dt = datetime.strptime(data_str, "%d/%m/%Y").date()
-              if data_dt < hoje:
-                incluir = False
-            except ValueError:
-              # Se a data não estiver no formato DD/MM/AAAA, mantém para não esconder por engano
-              incluir = True
-
-          if incluir:
-            eventos_filtrados.append({
-                "data": data_str,
-                "evento": r[1] or "",
-                "foco": r[2] or "",
-                "status": r[3] or "Planejado",
-            })
-        return eventos_filtrados
+        for r in cur.fetchall():
+          eventos_combinados.append({
+              "data": (r[0] or "").strip(),
+              "evento": (r[1] or "").strip(),
+              "foco": (r[2] or "").strip(),
+              "status": (r[3] or "Planejado").strip(),
+          })
   except Exception as e:
     print(f"Aviso ao carregar agenda_eventos do Neon: {e}")
   finally:
@@ -171,7 +203,33 @@ def carregar_agenda_eventos_membro():
         conn.close()
       except Exception:
         pass
-  return []
+
+  # 2. Eventos/compromissos vindos do Planejamento 2027
+  for ev in _extrair_eventos_do_plano_2027(plano_dict or {}):
+    eventos_combinados.append(ev)
+
+  # 3. Filtra datas passadas e remove duplicatas exatas
+  resultado_final = []
+  vistos = set()
+
+  for ev in eventos_combinados:
+    data_str = ev.get("data", "").strip()
+    incluir = True
+    if data_str:
+      try:
+        data_dt = datetime.strptime(data_str, "%d/%m/%Y").date()
+        if data_dt < hoje:
+          incluir = False
+      except ValueError:
+        incluir = True
+
+    if incluir:
+      chave_unica = (data_str, ev.get("evento", "").strip(), ev.get("foco", "").strip())
+      if chave_unica not in vistos:
+        vistos.add(chave_unica)
+        resultado_final.append(ev)
+
+  return resultado_final
 
 
 # --- CARREGAMENTO DE DADOS DO PAINEL COM SEGURANÇA ---
@@ -280,7 +338,7 @@ def buscar_devocional_site():
 
 dev = buscar_devocional_site()
 plano_2027 = carregar_planejamento_2027_membro()
-agenda_eventos = carregar_agenda_eventos_membro()
+agenda_eventos = carregar_agenda_eventos_membro(plano_2027)
 
 # --- INTERFACE DO APLICATIVO DOS MEMBROS ---
 st.title("Aliança Eterna")

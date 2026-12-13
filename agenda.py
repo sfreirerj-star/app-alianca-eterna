@@ -8,6 +8,8 @@ ARQUIVO_AGENDA = "agenda_ministerio.xlsx"
 ARQUIVO_MENSAGENS = "mensagens_palavra.xlsx"
 ARQUIVO_DINAMICAS = "dinamicas_casais.xlsx"
 
+STATUS_OPCOES = ["Planejado", "Confirmado", "Em Andamento", "Realizado", "Cancelado"]
+
 
 def _obter_database_url():
   """Obtém a DATABASE_URL a partir do st.secrets, variáveis de ambiente ou .streamlit/secrets.toml."""
@@ -175,6 +177,35 @@ def adicionar_evento_neon(data_evento, evento, foco_pastoral, status):
     return True
   except Exception as e:
     st.error(f"❌ Erro ao salvar evento no Neon: {e}")
+    return False
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
+
+
+def atualizar_evento_neon(evento_id, data_evento, evento, foco_pastoral, status):
+  conn = None
+  try:
+    conn = _conectar_neon()
+    with conn.cursor() as cur:
+      cur.execute(
+          """
+                UPDATE agenda_eventos
+                SET data_evento = %s,
+                    evento = %s,
+                    foco_pastoral = %s,
+                    status = %s
+                WHERE id = %s
+            """,
+          (data_evento, evento, foco_pastoral, status, int(evento_id)),
+      )
+    conn.commit()
+    return True
+  except Exception as e:
+    st.error(f"❌ Erro ao atualizar evento no Neon: {e}")
     return False
   finally:
     if conn is not None:
@@ -481,7 +512,6 @@ def modulo_agenda():
       " dinâmicas práticas baseadas em princípios ministeriais."
   )
 
-  # Criando as Três Abas
   aba_agenda, aba_palavra, aba_dinamicas = st.tabs([
       "📅 Agenda Anual de Eventos",
       "📖 Mural da Palavra (Devusionais)",
@@ -505,10 +535,7 @@ def modulo_agenda():
         foco_pastoral = st.text_input(
             "Foco Pastoral / Diretriz (Ex: Comunicação, Liderança do Lar)"
         )
-        status_evento = st.selectbox(
-            "Status",
-            ["Planejado", "Em Andamento", "Realizado", "Cancelado"],
-        )
+        status_evento = st.selectbox("Status", STATUS_OPCOES)
 
         salvar_evento = st.form_submit_button("Salvar na Agenda")
 
@@ -527,17 +554,88 @@ def modulo_agenda():
 
     if not df_agenda.empty:
       cols_exibir = [
-          c for c in ["Data", "Evento", "Foco Pastoral", "Status"] if c in df_agenda.columns
+          c
+          for c in ["Data", "Evento", "Foco Pastoral", "Status"]
+          if c in df_agenda.columns
       ]
-      st.dataframe(df_agenda[cols_exibir], use_container_width=True, hide_index=True)
+      st.dataframe(
+          df_agenda[cols_exibir], use_container_width=True, hide_index=True
+      )
 
+      st.markdown("---")
+      st.subheader("✏️ Editar Evento / Alterar Status")
+
+      mapa_eventos = {}
+      opcoes_edicao = []
+      for _, row in df_agenda.iterrows():
+        ev_id = int(row["id"])
+        rotulo = (
+            f"{ev_id}: {row['Data']} — {row['Evento']} ({row['Status']})"
+        )
+        opcoes_edicao.append(rotulo)
+        mapa_eventos[rotulo] = row
+
+      evento_selecionado_edicao = st.selectbox(
+          "Selecione um evento para editar ou confirmar:",
+          opcoes_edicao,
+          key="select_editar_evento",
+      )
+
+      row_atual = mapa_eventos[evento_selecionado_edicao]
+      ev_id_atual = int(row_atual["id"])
+      status_atual = str(row_atual["Status"] or "Planejado").strip()
+      opcoes_status_form = list(STATUS_OPCOES)
+      if status_atual not in opcoes_status_form:
+        opcoes_status_form.append(status_atual)
+      indice_status = opcoes_status_form.index(status_atual)
+
+      with st.form(f"form_editar_evento_{ev_id_atual}"):
+        e_col1, e_col2 = st.columns(2)
+        nova_data = e_col1.text_input(
+            "Data do Evento (DD/MM/AAAA)",
+            value=str(row_atual["Data"] or ""),
+        )
+        novo_nome = e_col2.text_input(
+            "Nome do Evento",
+            value=str(row_atual["Evento"] or ""),
+        )
+
+        novo_foco = st.text_input(
+            "Foco Pastoral / Diretriz / Detalhes",
+            value=str(row_atual["Foco Pastoral"] or ""),
+        )
+        novo_status = st.selectbox(
+            "Status do Evento",
+            opcoes_status_form,
+            index=indice_status,
+        )
+
+        salvar_edicao = st.form_submit_button("💾 Salvar Alterações do Evento")
+
+        if salvar_edicao:
+          if nova_data.strip() and novo_nome.strip():
+            if atualizar_evento_neon(
+                ev_id_atual,
+                nova_data.strip(),
+                novo_nome.strip(),
+                novo_foco.strip(),
+                novo_status,
+            ):
+              st.success("✅ Evento atualizado com sucesso no Neon!")
+              st.rerun()
+          else:
+            st.warning("Preencha pelo menos a Data e o Nome do Evento.")
+
+      st.markdown("---")
       st.markdown("### 🗑️ Gerenciar / Remover Evento")
       lista_opcoes = [
           f"{row['id']}: {row['Evento']} ({row['Data']})"
           for _, row in df_agenda.iterrows()
       ]
       selecionado = st.selectbox(
-          "Selecione um evento para excluir:", lista_opcoes
+          "Selecione um evento para excluir:",
+          lista_opcoes,
+          key="select_remover_evento",
       )
 
       if st.button("Remover Evento Selecionado"):
@@ -599,7 +697,7 @@ def modulo_agenda():
           st.markdown(
               f"#### 📌 Tema: {row['Tema']} — *({row['Referencia']})*"
           )
-          st.info(f"\"{row['Texto']}\"")
+          st.info(f'"{row["Texto"]}"')
           if pd.notna(row["Aplicacao"]) and str(row["Aplicacao"]).strip():
             st.markdown(f"**💡 Direção Pastoral:** {row['Aplicacao']}")
 

@@ -127,13 +127,35 @@ def carregar_planejamento_2027_membro():
   return {}
 
 
+def _parsear_data_evento(data_str):
+  """Tenta converter uma string de data (DD/MM/AAAA ou AAAA-MM-DD) em um objeto date."""
+  texto = (data_str or "").strip()
+  if not texto:
+    return None
+  candidato = texto[:10].replace("/", "-")
+  for formato in ("%d-%m-%Y", "%Y-%m-%d"):
+    try:
+      return datetime.strptime(candidato, formato).date()
+    except ValueError:
+      continue
+  return None
+
+
+def _formatar_data_br(data_str):
+  """Converte datas para o formato brasileiro DD/MM/AAAA quando possível."""
+  texto = (data_str or "").strip()
+  dt = _parsear_data_evento(texto)
+  if dt is not None:
+    return dt.strftime("%d/%m/%Y")
+  return texto
+
+
 def _extrair_eventos_do_plano_2027(plano_dict):
   """Extrai eventos/compromissos cadastrados dentro do dicionário do Planejamento 2027."""
   eventos_extraidos = []
   if not isinstance(plano_dict, dict):
     return eventos_extraidos
 
-  # Percorre chaves e listas dentro de plano_dict procurando itens com data e evento/título/descrição
   for chave, valor in plano_dict.items():
     if isinstance(valor, list):
       for item in valor:
@@ -156,7 +178,9 @@ def _extrair_eventos_do_plano_2027(plano_dict):
               or item.get("sugestao")
               or ""
           ).strip()
-          status_str = str(item.get("status") or item.get("categoria") or "Planejado").strip()
+          status_str = str(
+              item.get("status") or item.get("categoria") or "Planejado"
+          ).strip()
 
           if nome_ev or data_str:
             eventos_extraidos.append({
@@ -173,7 +197,8 @@ def _extrair_eventos_do_plano_2027(plano_dict):
 
 @st.cache_data(ttl=120)
 def carregar_agenda_eventos_membro(plano_dict=None):
-  """Carrega eventos de agenda_eventos e do planejamento_2027 no Neon, ocultando datas passadas."""
+  """Carrega eventos de agenda_eventos e do planejamento_2027 no Neon,
+  oculta datas passadas, formata em DD/MM/AAAA e ordena cronologicamente."""
   conn = None
   hoje = datetime.now(timezone(timedelta(hours=-3))).date()
   eventos_combinados = []
@@ -208,28 +233,42 @@ def carregar_agenda_eventos_membro(plano_dict=None):
   for ev in _extrair_eventos_do_plano_2027(plano_dict or {}):
     eventos_combinados.append(ev)
 
-  # 3. Filtra datas passadas e remove duplicatas exatas
-  resultado_final = []
+  # 3. Filtra datas passadas, formata em DD/MM/AAAA, remove duplicatas e ordena
+  itens_com_chave = []
   vistos = set()
 
-  for ev in eventos_combinados:
-    data_str = ev.get("data", "").strip()
-    incluir = True
-    if data_str:
-      try:
-        data_dt = datetime.strptime(data_str, "%d/%m/%Y").date()
-        if data_dt < hoje:
-          incluir = False
-      except ValueError:
-        incluir = True
+  for ordem_original, ev in enumerate(eventos_combinados):
+    data_bruta = ev.get("data", "").strip()
+    dt = _parsear_data_evento(data_bruta)
 
-    if incluir:
-      chave_unica = (data_str, ev.get("evento", "").strip(), ev.get("foco", "").strip())
-      if chave_unica not in vistos:
-        vistos.add(chave_unica)
-        resultado_final.append(ev)
+    if dt is not None and dt < hoje:
+      continue
 
-  return resultado_final
+    data_formatada = _formatar_data_br(data_bruta)
+    nome_ev = ev.get("evento", "").strip()
+    foco_ev = ev.get("foco", "").strip()
+    status_ev = ev.get("status", "Planejado").strip()
+
+    chave_unica = (data_formatada, nome_ev, foco_ev)
+    if chave_unica not in vistos:
+      vistos.add(chave_unica)
+      chave_ordenacao = (
+          0 if dt is not None else 1,
+          dt if dt is not None else datetime.max.date(),
+          ordem_original,
+      )
+      itens_com_chave.append((
+          chave_ordenacao,
+          {
+              "data": data_formatada,
+              "evento": nome_ev,
+              "foco": foco_ev,
+              "status": status_ev,
+          },
+      ))
+
+  itens_com_chave.sort(key=lambda par: par[0])
+  return [ev for _, ev in itens_com_chave]
 
 
 # --- CARREGAMENTO DE DADOS DO PAINEL COM SEGURANÇA ---

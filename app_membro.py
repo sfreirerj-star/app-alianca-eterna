@@ -127,6 +127,40 @@ def carregar_planejamento_2027_membro():
   return {}
 
 
+@st.cache_data(ttl=120)
+def carregar_agenda_eventos_membro():
+  """Carrega os eventos cadastrados em agenda_eventos no Neon para exibição aos membros."""
+  conn = None
+  try:
+    conn = _conectar_neon()
+    if conn is not None:
+      with conn.cursor() as cur:
+        cur.execute("""
+                    SELECT data_evento, evento, foco_pastoral, status
+                    FROM agenda_eventos
+                    ORDER BY id ASC
+                """)
+        rows = cur.fetchall()
+        return [
+            {
+                "data": r[0] or "",
+                "evento": r[1] or "",
+                "foco": r[2] or "",
+                "status": r[3] or "Planejado",
+            }
+            for r in rows
+        ]
+  except Exception as e:
+    print(f"Aviso ao carregar agenda_eventos do Neon: {e}")
+  finally:
+    if conn is not None:
+      try:
+        conn.close()
+      except Exception:
+        pass
+  return []
+
+
 # --- CARREGAMENTO DE DADOS DO PAINEL COM SEGURANÇA ---
 dados = carregar_dados_neon_e_local()
 
@@ -233,6 +267,7 @@ def buscar_devocional_site():
 
 dev = buscar_devocional_site()
 plano_2027 = carregar_planejamento_2027_membro()
+agenda_eventos = carregar_agenda_eventos_membro()
 
 # --- INTERFACE DO APLICATIVO DOS MEMBROS ---
 st.title("Aliança Eterna")
@@ -323,6 +358,18 @@ if plano_2027:
             f" {dt_item.get('sugestao')}"
         )
 
+# 4.2 Agenda de Eventos do Planejamento
+if agenda_eventos:
+  st.markdown("---")
+  st.markdown("### 📅 Agenda de Eventos — Planejamento")
+  for ev in agenda_eventos:
+    titulo_ev = f"**{ev['data']}** — {ev['evento']} (`{ev['status']}`)"
+    with st.expander(titulo_ev):
+      if ev["foco"]:
+        st.markdown(f"**Foco Pastoral:** {ev['foco']}")
+      else:
+        st.caption("Sem foco pastoral adicional cadastrado.")
+
 # 5. Participação e Cadastros
 st.markdown("---")
 st.markdown("### 📝 Participação e Cadastros")
@@ -352,7 +399,7 @@ st.markdown(
 st.markdown(
     """
 <div style="margin: 15px 0;">
-        <a href="https://www.instagram.com/admapsede?utm_source=ig_web_button_share_sheet&lqvp=ZDNlZDc0MzIxNw==" target="_blank" style="display:inline-block; padding:12px 24px; font-size:16px; font-weight:bold; color:white; background-color:#E1306C; text-align:center; text-decoration:none; border-radius:8px; box-shadow: 0px 4px 6px rgba(0,0,0,0.1);">
+    <a href="https://www.instagram.com/admapsede?utm_source=ig_web_button_share_sheet&lqvp=ZDNlZDc0MzIxNw==" target="_blank" style="display:inline-block; padding:12px 24px; font-size:16px; font-weight:bold; color:white; background-color:#E1306C; text-align:center; text-decoration:none; border-radius:8px; box-shadow: 0px 4px 6px rgba(0,0,0,0.1);">
         📸 Acessar Instagram @admucuripe
     </a>
 </div>

@@ -129,8 +129,9 @@ def carregar_planejamento_2027_membro():
 
 @st.cache_data(ttl=120)
 def carregar_agenda_eventos_membro():
-  """Carrega os eventos cadastrados em agenda_eventos no Neon para exibição aos membros."""
+  """Carrega os eventos futuros ou da data atual de agenda_eventos no Neon."""
   conn = None
+  hoje = datetime.now(timezone(timedelta(hours=-3))).date()
   try:
     conn = _conectar_neon()
     if conn is not None:
@@ -141,15 +142,27 @@ def carregar_agenda_eventos_membro():
                     ORDER BY id ASC
                 """)
         rows = cur.fetchall()
-        return [
-            {
-                "data": r[0] or "",
+        eventos_filtrados = []
+        for r in rows:
+          data_str = (r[0] or "").strip()
+          incluir = True
+          if data_str:
+            try:
+              data_dt = datetime.strptime(data_str, "%d/%m/%Y").date()
+              if data_dt < hoje:
+                incluir = False
+            except ValueError:
+              # Se a data não estiver no formato DD/MM/AAAA, mantém para não esconder por engano
+              incluir = True
+
+          if incluir:
+            eventos_filtrados.append({
+                "data": data_str,
                 "evento": r[1] or "",
                 "foco": r[2] or "",
                 "status": r[3] or "Planejado",
-            }
-            for r in rows
-        ]
+            })
+        return eventos_filtrados
   except Exception as e:
     print(f"Aviso ao carregar agenda_eventos do Neon: {e}")
   finally:

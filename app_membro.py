@@ -106,7 +106,7 @@ def carregar_dados_neon_e_local():
 
 @st.cache_data(ttl=300)
 def carregar_planejamento_2027_membro():
-  """Carrega o Planeamento Estratégico 2027 a partir do Neon."""
+  """Carrega o Planeamento Estratégico 2027 a partir do Neon (usado apenas para extrair eventos confirmados)."""
   conn = None
   try:
     conn = _conectar_neon()
@@ -179,7 +179,7 @@ def _extrair_eventos_do_plano_2027(plano_dict):
               or ""
           ).strip()
           status_str = str(
-              item.get("status") or item.get("categoria") or "Planejado"
+              item.get("status") or item.get("categoria") or ""
           ).strip()
 
           if nome_ev or data_str:
@@ -195,15 +195,22 @@ def _extrair_eventos_do_plano_2027(plano_dict):
   return eventos_extraidos
 
 
+def _evento_esta_confirmado(ev):
+  """Verifica se o evento está marcado como confirmado (status 'Confirmado' ou categoria 'Evento')."""
+  status_norm = (ev.get("status") or "").strip().lower()
+  if status_norm in {"confirmado", "confirmada", "evento"}:
+    return True
+  return False
+
+
 @st.cache_data(ttl=120)
 def carregar_agenda_eventos_membro(plano_dict=None):
-  """Carrega eventos de agenda_eventos e do planejamento_2027 no Neon,
-  oculta datas passadas, formata em DD/MM/AAAA e ordena cronologicamente."""
+  """Carrega APENAS eventos confirmados (e futuros), formata em DD/MM/AAAA e ordena cronologicamente."""
   conn = None
   hoje = datetime.now(timezone(timedelta(hours=-3))).date()
   eventos_combinados = []
 
-  # 1. Eventos da tabela agenda_eventos
+  # 1. Eventos da tabela agenda_eventos (apenas Confirmados)
   try:
     conn = _conectar_neon()
     if conn is not None:
@@ -211,6 +218,7 @@ def carregar_agenda_eventos_membro(plano_dict=None):
         cur.execute("""
                     SELECT data_evento, evento, foco_pastoral, status
                     FROM agenda_eventos
+                    WHERE LOWER(TRIM(COALESCE(status, ''))) = 'confirmado'
                     ORDER BY id ASC
                 """)
         for r in cur.fetchall():
@@ -218,7 +226,7 @@ def carregar_agenda_eventos_membro(plano_dict=None):
               "data": (r[0] or "").strip(),
               "evento": (r[1] or "").strip(),
               "foco": (r[2] or "").strip(),
-              "status": (r[3] or "Planejado").strip(),
+              "status": (r[3] or "Confirmado").strip(),
           })
   except Exception as e:
     print(f"Aviso ao carregar agenda_eventos do Neon: {e}")
@@ -229,9 +237,12 @@ def carregar_agenda_eventos_membro(plano_dict=None):
       except Exception:
         pass
 
-  # 2. Eventos/compromissos vindos do Planejamento 2027
+  # 2. Compromissos confirmados vindos do Planejamento 2027 (ex: categoria 'Evento' ou status 'Confirmado')
   for ev in _extrair_eventos_do_plano_2027(plano_dict or {}):
-    eventos_combinados.append(ev)
+    if _evento_esta_confirmado(ev):
+      ev_copia = dict(ev)
+      ev_copia["status"] = "Confirmado"
+      eventos_combinados.append(ev_copia)
 
   # 3. Filtra datas passadas, formata em DD/MM/AAAA, remove duplicatas e ordena
   itens_com_chave = []
@@ -241,24 +252,19 @@ def carregar_agenda_eventos_membro(plano_dict=None):
     data_bruta = ev.get("data", "").strip()
     dt = _parsear_data_evento(data_bruta)
 
-    if dt is not None and dt < hoje:
+    if dt is None or dt < hoje:
       continue
 
     data_formatada = _formatar_data_br(data_bruta)
     nome_ev = ev.get("evento", "").strip()
     foco_ev = ev.get("foco", "").strip()
-    status_ev = ev.get("status", "Planejado").strip()
+    status_ev = "Confirmado"
 
     chave_unica = (data_formatada, nome_ev, foco_ev)
     if chave_unica not in vistos:
       vistos.add(chave_unica)
-      chave_ordenacao = (
-          0 if dt is not None else 1,
-          dt if dt is not None else datetime.max.date(),
-          ordem_original,
-      )
       itens_com_chave.append((
-          chave_ordenacao,
+          (dt, ordem_original),
           {
               "data": data_formatada,
               "evento": nome_ev,
@@ -431,54 +437,17 @@ if dev.get("link_original"):
       unsafe_allow_html=True,
   )
 
-# 4.1 Planejamento Estratégico 2027 (se disponível no Neon)
-if plano_2027:
-  st.markdown("---")
-  with st.expander("🗓️ Planejamento Estratégico 2027 — Ministério de Casais"):
-    fundamento = plano_2027.get("fundamento", {})
-    if fundamento:
-      st.info(
-          f"**{fundamento.get('titulo', 'Amor como Fundamento')}**"
-          f" ({fundamento.get('versiculo', '1 Coríntios 13:1-2')}): "
-          f"{fundamento.get('texto', '')}"
-      )
-
-    grupos = plano_2027.get("grupos_alvo", [])
-    if grupos:
-      st.markdown("#### 👥 Grupos do Ministério")
-      for grp in grupos:
-        st.markdown(
-            f"- **{grp.get('nome')}** ({grp.get('publico')}): {grp.get('foco')}"
-        )
-
-    modulos = plano_2027.get("modulos_bimestrais", [])
-    if modulos:
-      st.markdown("#### 📚 Módulos Bimestrais 2027")
-      for mod in modulos:
-        st.markdown(
-            f"- **{mod.get('bimestre')} — {mod.get('tema')}:** {mod.get('foco')}"
-        )
-
-    datas_destaque = plano_2027.get("datas_comemorativas_2027", [])
-    if datas_destaque:
-      st.markdown("#### 🎉 Datas em Destaque (2027)")
-      for dt_item in datas_destaque:
-        st.markdown(
-            f"- **{dt_item.get('data')} — {dt_item.get('evento')}:**"
-            f" {dt_item.get('sugestao')}"
-        )
-
-# 4.2 Agenda de Eventos do Planejamento
+# 4.1 Agenda de Eventos Confirmados (ordem cronológica)
 if agenda_eventos:
   st.markdown("---")
-  st.markdown("### 📅 Agenda de Eventos — Planejamento")
+  st.markdown("### 📅 Próximos Eventos Confirmados")
   for ev in agenda_eventos:
     titulo_ev = f"**{ev['data']}** — {ev['evento']} (`{ev['status']}`)"
     with st.expander(titulo_ev):
       if ev["foco"]:
-        st.markdown(f"**Foco Pastoral:** {ev['foco']}")
+        st.markdown(f"**Detalhes:** {ev['foco']}")
       else:
-        st.caption("Sem foco pastoral adicional cadastrado.")
+        st.caption("Evento confirmado pela liderança.")
 
 # 5. Participação e Cadastros
 st.markdown("---")
